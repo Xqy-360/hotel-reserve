@@ -1,0 +1,274 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>栖岸酒店 · 客房预订</title><link rel="stylesheet" href="style.css"><script defer src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script><script type="module">
+if (location.protocol === 'file:') {
+const labels={unpaid:'待支付',paid:'待确认',confirmed:'已确认',cancelled:'已取消'};
+const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10);
+function baseInventory(){
+ const types=['雅致大床','全景双床','家庭套房'].map((name,i)=>({id:String(i+1),name,image:''}));
+ const photos=['1611892440504-42a792e24d32','1590490360182-c33d57733427','1566665797739-1674de7a421a'];
+ return {types,rooms:types.map((t,i)=>({id:t.id,name:t.name,number:['301','502','608'][i],type:t.id,price:[329,459,629][i],capacity:[2,2,4][i],image:'https://images.unsplash.com/photo-'+photos[i]+'?auto=format&fit=crop&w=1200&q=85',description:['暖色灯光与柔软大床，适合双人短住。','双床布局与开阔窗景，适合朋友同行。','独立休息区和宽敞起居空间，适合家庭出游。'][i]})),orders:[],users:[{id:'admin',name:'值班经理',role:'admin',password:'Admin123!'},{id:'guest',name:'体验旅客',role:'guest',password:'Guest123!'}]};
+}
+const additionalRooms=[
+ ['1','302','街景',309],['1','305','园景',349],['1','306','高楼层',369],
+ ['2','503','城景',429],['2','505','园景',469],['2','506','转角',499],
+ ['3','609','城景',599],['3','610','园景',659],['3','612','高楼层',699]
+];
+function addDemoRooms(db){
+ if(db.demoRoomsAdded)return db;
+ const templates=baseInventory().rooms;
+ for(const [type,number,view,price] of additionalRooms){
+  const category=db.types.find(t=>t.id===type);
+  const roomId='demo-'+number;
+  if(!category||db.rooms.some(r=>r.number===number||r.id===roomId))continue;
+  const room=templates.find(r=>r.type===type);
+  db.rooms.push({...room,id:roomId,name:category.name+' · '+view,number,price});
+ }
+ db.demoRoomsAdded=true;
+ return db;
+}
+function seed(){return addDemoRooms(baseInventory())}
+const fail=m=>{throw Error(m)};
+const id=()=>globalThis.crypto.randomUUID();
+const str=(v,max=100)=>String(v??'').trim().slice(0,max);
+const image=v=>/^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(v)||/^https:\/\//.test(v)?str(v,1400000):'';
+const safe=({password,...u})=>u;
+function run(db,action,p={},uid){
+ const u=db.users.find(x=>x.id===uid&&!x.disabled);
+ const admin=u?.role==='admin';
+ if(action==='state')return {types:db.types,rooms:db.rooms,user:u?safe(u):null,orders:u?db.orders.filter(o=>admin||o.user===u.id):[],users:admin?db.users.map(safe):[]};
+ if(action==='login'){
+  const user=db.users.find(x=>x.id===str(p.id).toLowerCase()&&x.password===p.password&&!x.disabled);
+  if(!user|| (p.admin&&user.role!=='admin'))fail('账号、密码或登录入口有误');
+  return {uid:user.id};
+ }
+ if(action==='register'){
+  const username=str(p.id).toLowerCase();
+  if(!/^[a-z0-9_]{3,24}$/.test(username)||str(p.password).length<8||str(p.password).length>72||!str(p.name))fail('账号须为 3–24 位字母、数字或下划线，密码须为 8–72 位');
+  if(db.users.some(x=>x.id===username))fail('账号已存在');
+  db.users.push({id:username,name:str(p.name),password:str(p.password),role:'guest'});
+  return {uid:username};
+ }
+ if(!u)fail('请先登录');
+ if(action==='profile'){
+  if(!str(p.name))fail('请输入昵称');
+  if(p.password&&(p.current!==u.password||str(p.password).length<8||str(p.password).length>72))fail('请核对原密码，新密码须为 8–72 位');
+  Object.assign(u,{name:str(p.name),phone:str(p.phone),email:str(p.email),avatar:image(p.avatar)});
+  if(p.password)u.password=str(p.password);
+  return {};
+ }
+ if(action==='book'){
+  const room=db.rooms.find(x=>x.id===p.room);
+  const date=v=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  if(!room||admin||!date(p.from)||!date(p.to)||p.from<today()||p.from>=p.to)fail('请核对入住和离店日期');
+  const nights=(Date.parse(p.to)-Date.parse(p.from))/86400000;
+  if(nights>30)fail('单笔最多预订 30 晚');
+  if(db.orders.some(o=>o.room===room.id&&o.status!=='cancelled'&&p.from<o.to&&p.to>o.from))fail('所选日期已有预订');
+  const order={id:id(),user:u.id,room:room.id,roomName:room.name,number:room.number,from:p.from,to:p.to,total:room.price*nights,status:'unpaid',created:today()};
+  db.orders.unshift(order);
+  return {notice:'新预订，'+room.number+' 房，'+nights+' 晚'};
+ }
+ if(action==='order'){
+  const o=db.orders.find(x=>x.id===p.id&&(admin||x.user===u.id));
+  const allowed=admin?{paid:['confirmed','cancelled'],unpaid:['cancelled'],confirmed:['cancelled']}:{unpaid:['paid','cancelled'],paid:['cancelled']};
+  if(!o||!allowed[o.status]?.includes(p.status))fail('该订单无法执行此操作');
+  o.status=p.status;
+  return {notice:o.number+' 房订单'+labels[o.status]};
+ }
+ if(!admin)fail('需要管理员权限');
+ if(action==='toggle'){
+  const target=db.users.find(x=>x.id===p.id&&x.role==='guest');
+  if(!target)fail('用户不存在');
+  target.disabled=!target.disabled;
+  return {};
+ }
+ if(action==='room'||action==='type'){
+  const list=action==='room'?db.rooms:db.types;
+  const index=list.findIndex(x=>x.id===p.id);
+  if(p.remove){
+   if(index<0)fail('记录不存在');
+   if(action==='type'&&db.rooms.some(x=>x.type===p.id))fail('该房型仍有关联客房');
+   if(action==='room'&&db.orders.some(o=>o.room===p.id&&o.status!=='cancelled'&&o.to>today()))fail('有未结束的预订');
+   list.splice(index,1);
+   return {};
+  }
+  const record={id:index<0?id():p.id,name:str(p.name),image:image(p.image)};
+  if(!record.name)fail('请输入名称');
+  if(action==='room'){
+   Object.assign(record,{number:str(p.number),type:p.type,price:Number(p.price),capacity:Number(p.capacity),description:str(p.description,500)});
+   if(!record.number||list.some(x=>x.id!==record.id&&x.number===record.number)||!db.types.some(x=>x.id===record.type)||!Number.isInteger(record.price)||record.price<1||record.price>99999||!Number.isInteger(record.capacity)||record.capacity<1||record.capacity>20)fail('请核对房号、房型、价格及人数');
+  }
+  if(index<0)list.push(record);else list[index]=record;
+  return {};
+ }
+ fail('未知操作');
+}
+
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const photo=v=>v?'<img src="'+esc(v)+'" alt="" loading="lazy">':'';
+const button=(text,action,id='')=>'<button type="button" data-action="'+action+'" data-id="'+esc(id)+'">'+text+'</button>';
+const field=(label,name,value='',type='text',required=false)=>'<label>'+label+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'" '+(required?'required':'')+'></label>';
+const select=(name,choices,value='')=>'<select name="'+name+'" aria-label="'+({type:'房型',status:'订单状态'}[name]||name)+'">'+choices.map(([k,v])=>'<option value="'+esc(k)+'" '+(k===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select>';
+const live=location.hostname==='127.0.0.1'&&await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'state'})}).then(r=>r.ok&&r.headers.get('content-type')?.includes('application/json')).catch(()=>false);
+const key='qian-hotel-v1';
+const store=()=>addDemoRooms(JSON.parse(localStorage.getItem(key)||'null')||seed());
+let state, page='home', slide=0, speaking=false, filters={}, status='', charts=[], alerts=[], queued=false;
+let toastTimer;
+function toast(message){if(document.querySelector('#dialog').open){let error=document.querySelector('.dialog-error');if(!error){error=document.createElement('p');error.className='dialog-error';error.setAttribute('role','alert');document.querySelector('#dialog').append(error)}error.textContent=message;return}$('#toast').textContent=message;$('#toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),4500)}
+function notice(message){
+ if(!message||state?.user?.role!=='admin')return;
+ alerts.unshift(new Date().toLocaleTimeString()+' '+message);
+ alerts=alerts.slice(0,30);
+ toast(message);
+ if(speaking&&window.speechSynthesis){const utterance=new SpeechSynthesisUtterance(message);utterance.lang='zh-CN';speechSynthesis.speak(utterance)}
+}
+async function api(action,p={}){
+ if(live){
+  const res=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,p})});
+  const data=await res.json();if(!res.ok)throw Error(data.error);return data;
+ }
+ const execute=()=>{
+  const db=store();
+  if(action==='logout'){sessionStorage.removeItem(key);return {}}
+  const result=run(db,action,p,sessionStorage.getItem(key));
+  if(result.uid)sessionStorage.setItem(key,result.uid);
+  if(!['state','login'].includes(action)){localStorage.setItem(key,JSON.stringify(db));if(result.notice) localStorage.setItem(key+'-notice',JSON.stringify({message:result.notice,at:Date.now()}));notice(result.notice)}
+  return result;
+ };
+ return navigator.locks?await navigator.locks.request(key,execute):execute();
+}
+async function refresh(){
+ state=await api('state');
+ if($('#dialog').open){queued=true;return}
+ render();
+}
+const typeName=id=>state.types.find(t=>t.id===id)?.name||'';
+const roomCards=rooms=>rooms.length?'<div class="cards">'+rooms.map(r=>'<article>'+photo(r.image)+'<div class="card-body"><small>'+esc(typeName(r.type))+'　·　'+esc(r.number)+' 房</small><h3>'+esc(r.name)+'</h3><p>'+r.capacity+' 人入住</p><div class="between"><strong>¥'+r.price+' <small>/ 晚</small></strong>'+button('查看详情','detail',r.id)+'</div></div></article>').join('')+'</div>':'<div class="panel">暂无符合条件的客房。</div>';
+function home(){
+ const r=state.rooms[slide%Math.max(1,state.rooms.length)];
+ return '<section class="hero">'+photo(r?.image)+'<div><p>栖岸酒店</p><h1>在旅途中，好好住一晚。</h1><p>'+(r?esc(r.name)+'　¥'+r.price+' / 晚':'欢迎查看客房')+'</p>'+button('浏览客房','go','rooms')+button('下一张','slide')+'</div></section><h2>按房型浏览</h2><div class="pills">'+state.types.map(t=>button(photo(t.image)+esc(t.name),'typeFilter',t.id)).join('')+'</div><h2>精选客房</h2>'+roomCards(state.rooms.slice(0,3));
+}
+function rooms(){
+ return '<h1>客房预订</h1><form class="filters panel" data-form="filter"><label>房型'+select('type',[['','全部房型'],...state.types.map(t=>[t.id,t.name])],filters.type)+'</label>'+field('最高房价（元/晚）','price',filters.price,'number')+field('入住人数','capacity',filters.capacity,'number')+'<button>筛选客房</button>'+button('清除','clear')+'</form>'+roomCards(state.rooms.filter(r=>(!filters.type||r.type===filters.type)&&(!filters.price||r.price<=+filters.price)&&(!filters.capacity||r.capacity>=+filters.capacity)));
+}
+const table=(heads,rows)=>'<div class="panel scroll"><table><thead><tr>'+heads.map(v=>'<th>'+v+'</th>').join('')+'</tr></thead><tbody>'+ (rows.length?rows.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join(''):'<tr><td colspan="'+heads.length+'">暂无记录</td></tr>')+'</tbody></table></div>';
+function orders(admin){
+ const options=[['','全部状态'],...Object.entries(labels)];
+ const action=(o,s,t)=>button(t,'order',o.id+'|'+s);
+ return '<h1>'+(admin?'订单管理':'我的订单')+'</h1><form class="panel filters" data-form="status"><label>订单状态'+select('status',options,status)+'</label><button>筛选</button></form>'+table(['客房','入住日期','金额','状态','操作'],state.orders.filter(o=>!status||o.status===status).map(o=>[esc(o.number+' · '+o.roomName)+(admin?'<br><small>'+esc(o.user)+'</small>':''),esc(o.from+' 至 '+o.to),'¥'+o.total,labels[o.status],(!admin&&o.status==='unpaid'?action(o,'paid','模拟支付'):'')+(admin&&o.status==='paid'?action(o,'confirmed','确认订单'):'')+((['unpaid','paid'].includes(o.status)||admin&&o.status==='confirmed')?action(o,'cancelled','取消'):'')]));
+}
+function dashboard(){
+ return '<h1>经营仪表盘</h1><div class="cards metrics">'+[['客房',state.rooms.length],['订单',state.orders.length],['有效已付金额','¥'+state.orders.filter(o=>['paid','confirmed'].includes(o.status)).reduce((n,o)=>n+o.total,0)]].map(([s,n])=>'<article><small>'+s+'</small><h2>'+n+'</h2></article>').join('')+'</div><div class="cards chart-grid">'+['近七天预订量','订单状态','各房型客房数量'].map((x,i)=>'<article><h3>'+x+'</h3><div class="chart" id="chart'+i+'"></div></article>').join('')+'</div><h2>消息通知</h2><div class="panel">'+button(speaking?'关闭语音播报':'开启语音播报','speech')+'<p>'+ (live?'SSE 实时通知':'同浏览器跨标签页通知')+'</p>'+ (alerts.length?alerts.map(m=>'<p>'+esc(m)+'</p>').join(''):'<p>暂无新消息。</p>')+'</div>';
+}
+function drawCharts(){
+ const dates=Array.from({length:7},(_,i)=>new Date(Date.parse(today())+(i-6)*86400000).toISOString().slice(0,10));
+ const palette=['#286050','#d9a96c','#778d9e','#b27773'];
+ const datasets=[dates.map(d=>state.orders.filter(o=>o.created===d).length),Object.entries(labels).map(([k,name])=>({name,value:state.orders.filter(o=>o.status===k).length})),state.types.map(t=>state.rooms.filter(r=>r.type===t.id).length)];
+ const categories=[dates.map(d=>d.slice(5)),[],state.types.map(t=>t.name)];
+ datasets.forEach((data,i)=>{
+  const el=$('#chart'+i);
+  if(!window.echarts){el.textContent=(i===1?data.map(d=>d.name+' '+d.value):data.map((d,j)=>categories[i][j]+' '+d)).join('　');return}
+  const chart=echarts.init(el);charts.push(chart);
+  const base={color:palette,tooltip:{},series:[{type:['line','pie','bar'][i],data,...(i===1?{radius:['32%','58%']}:{})}]};
+  if(i!==1)Object.assign(base,{grid:{left:38,right:18,top:30,bottom:36},xAxis:{type:'category',data:categories[i],axisLabel:{interval:0}},yAxis:{type:'value',minInterval:1}});
+  chart.setOption(base);
+ });
+}
+function manage(kind){
+ const rooms=kind==='room',items=rooms?state.rooms:state.types;
+ return '<h1>'+(rooms?'客房管理':'房型管理')+'</h1>'+button('新增'+(rooms?'客房':'房型'),'edit',kind+'|')+table(rooms?['客房','房型','每晚房价','容量','操作']:['图标','房型','操作'],items.map(r=>[...(rooms?[esc(r.number+' · '+r.name),esc(typeName(r.type)),'¥'+r.price,r.capacity]:[photo(r.image)||'—',esc(r.name)]),button('编辑','edit',kind+'|'+r.id)+button('删除','remove',kind+'|'+r.id)]));
+}
+function profile(){
+ const u=state.user;
+ return '<h1>个人资料</h1><form class="panel narrow" data-form="profile">'+photo(u.avatar)+field('昵称','name',u.name,'text',true)+field('手机号','phone',u.phone,'tel')+field('邮箱','email',u.email,'email')+field('上传头像','upload','','file')+field('原密码（修改密码时填写）','current','','password')+field('新密码','password','','password')+'<button>保存资料</button></form>';
+}
+function render(){
+ charts.forEach(c=>c.dispose());charts=[];
+ const u=state.user,admin=u?.role==='admin';
+ const links=admin?[['dashboard','仪表盘'],['types','房型'],['inventory','客房'],['orders','订单'],['users','用户']]:[['home','首页'],['rooms','客房'],...(u?[['orders','我的订单']]:[])];
+ if(![...links.map(a=>a[0]),...(u?['profile']:[])].includes(page))page=admin?'dashboard':'home';
+ $('#nav').innerHTML='<div class="nav"><a class="brand" href="#" data-action="go" data-id="'+(admin?'dashboard':'home')+'">栖岸 <span>HOTEL</span></a><nav>'+links.map(([k,n])=>'<button type="button" class="'+(page===k?'active':'')+'" data-action="go" data-id="'+k+'">'+n+'</button>').join('')+'</nav><div class="account">'+(u?button(photo(u.avatar)+esc(u.name),'go','profile')+button('退出','logout'):button('登录 / 注册','auth','guest')+button('管理入口','auth','admin'))+'</div></div>';
+ const screens={home,rooms,dashboard,orders:()=>orders(admin),types:()=>manage('type'),inventory:()=>manage('room'),profile,users:()=>'<h1>用户管理</h1>'+table(['账号','昵称','状态','操作'],state.users.filter(x=>x.role==='guest').map(x=>[esc(x.id),esc(x.name),x.disabled?'已禁用':'正常',button(x.disabled?'启用':'禁用','toggle',x.id)]))};
+ $('#main').innerHTML=screens[page]();
+ if(page==='dashboard')drawCharts();
+}
+function modal(title,body){$('#dialog').innerHTML='<div class="between"><h2>'+title+'</h2>'+button('关闭','close')+'</div>'+body;if(!$('#dialog').open)$('#dialog').showModal()}
+function auth(mode){
+ const register=mode==='register',admin=mode==='admin';
+ modal(register?'注册旅客账号':admin?'管理员登录':'旅客登录','<form data-form="'+(register?'register':'login')+'">'+(admin?'<input type="hidden" name="admin" value="1">':'')+field('账号','id','','text',true)+(register?field('昵称','name','','text',true):'')+field('密码','password','','password',true)+'<button>'+(register?'注册':'登录')+'</button></form>'+(register?button('返回旅客登录','auth','guest'):admin?'<p>演示账号 admin / Admin123!</p>':'<p>演示账号 guest / Guest123!</p>'+button('创建账号','auth','register')));
+}
+function detail(id){
+ const r=state.rooms.find(x=>x.id===id);if(!r)return;
+ modal(esc(r.name),photo(r.image)+'<p>'+esc(r.description)+'</p><p>'+esc(r.number)+' 房 · '+r.capacity+' 人 · ¥'+r.price+' / 晚</p>'+(state.user?'<form data-form="book"><input type="hidden" name="room" value="'+esc(id)+'">'+field('入住日期','from',today(),'date',true)+field('离店日期','to','','date',true)+'<button>提交预订</button></form>':button('登录后预订','auth','guest')));
+}
+function edit(kind,id){
+ const room=kind==='room',r=(room?state.rooms:state.types).find(x=>x.id===id)||{};
+ modal((id?'编辑':'新增')+(room?'客房':'房型'),'<form data-form="'+kind+'"><input type="hidden" name="id" value="'+esc(id)+'">'+field('名称','name',r.name,'text',true)+(room?field('房号','number',r.number,'text',true)+'<label>房型'+select('type',state.types.map(t=>[t.id,t.name]),r.type)+'</label>'+field('每晚房价（元）','price',r.price,'number',true)+field('最多入住人数','capacity',r.capacity,'number',true)+field('客房描述','description',r.description):'')+photo(r.image)+field(room?'上传客房图片':'上传房型图标','upload','','file')+'<button>保存</button></form>');
+}
+async function upload(file){
+ if(!file?.size)return null;
+ if(file.size>950000||!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type))throw Error('请选择 950 KB 以内的 PNG、JPEG、WebP 或 GIF 图片');
+ return await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(Error('图片无法读取'));reader.readAsDataURL(file)});
+}
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('[data-action]');if(!b)return;
+ e.preventDefault();const {action,id}=b.dataset;const [a,k]=id.split('|');
+ try{
+  if(action==='go'){page=id;status='';render()}
+  if(action==='auth')auth(id);
+  if(action==='detail')detail(id);
+  if(action==='edit')edit(a,k);
+  if(action==='close')$('#dialog').close();
+  if(action==='clear'){filters={};render()}
+  if(action==='slide'){slide++;render()}
+  if(action==='typeFilter'){filters={type:id};page='rooms';render()}
+  if(action==='logout'){await api('logout');page='home';alerts=[];speaking=false;await refresh();connect()}
+  if(action==='speech'){
+   if(!window.speechSynthesis)throw Error('当前浏览器不支持语音播报');
+   speaking=!speaking;if(speaking)notice('语音播报已开启');else speechSynthesis.cancel();render();
+  }
+  if(action==='toggle'){await api('toggle',{id});await refresh()}
+  if(action==='remove'&&confirm('确认删除这条记录？')){await api(a,{id:k,remove:true});await refresh();toast('已删除')}
+  if(action==='order'&&(k!=='cancelled'||confirm('确认取消订单？'))){await api('order',{id:a,status:k});await refresh();toast(labels[k])}
+ }catch(err){toast(err.message)}
+});
+document.addEventListener('submit',async e=>{
+ const form=e.target;if(!form.dataset.form)return;
+ e.preventDefault();const action=form.dataset.form,p=Object.fromEntries(new FormData(form));const submit=form.querySelector('button:not([type])');
+ if(submit)submit.disabled=true;
+ try{
+  if(action==='filter'){filters=p;render();return}
+  if(action==='status'){status=p.status;render();return}
+  if(p.upload){
+   const img=await upload(p.upload);delete p.upload;
+   if(action==='profile')p.avatar=img??state.user.avatar;
+   if(action==='room'||action==='type')p.image=img??(action==='room'?state.rooms:state.types).find(x=>x.id===p.id)?.image;
+  }
+  await api(action,p);
+  if($('#dialog').open)$('#dialog').close();
+  if(['login','register'].includes(action)){await refresh();page=state.user?.role==='admin'?'dashboard':'home';connect()}
+  if(action==='book'){page='orders';status=''}
+  await refresh();toast(action==='book'?'预订已提交，请在订单中支付':'操作成功');
+ }catch(err){toast(err.message)}finally{if(submit)submit.disabled=false}
+});
+let source;
+function connect(){
+ source?.close();
+ if(live&&state.user){
+  source=new EventSource('/api/events');
+  source.onmessage=e=>{notice(JSON.parse(e.data).notice);refresh().catch(err=>toast(err.message))};
+ }
+}
+$('#dialog').addEventListener('close',()=>{if(queued){queued=false;render()}});
+window.addEventListener('storage',e=>{
+ if(live)return;
+ if(e.key===key)refresh().catch(err=>toast(err.message));
+ if(e.key===key+'-notice'&&e.newValue){notice(JSON.parse(e.newValue).message);if(page==='dashboard'&&!$('#dialog').open)render()}
+});
+window.addEventListener('resize',()=>charts.forEach(c=>c.resize()));
+await refresh();connect();
+setInterval(()=>{if(page==='home'&&!$('#dialog').open&&state.rooms.length>1){slide++;render()}},7000);
+
+} else {
+  await import('./app.mjs');
+}
+</script></head><body><header id="nav"></header><main id="main">正在载入客房…</main><dialog id="dialog"></dialog><aside id="toast" role="status"></aside><footer>栖岸酒店　·　课程演示系统</footer></body></html>
