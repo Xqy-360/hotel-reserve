@@ -37,7 +37,7 @@ http.createServer(async(req,res)=>{
   }else{
    const next=structuredClone(db);
    result=run(next,action,p,current);
-   if(!['state','login'].includes(action)){
+   if(!['state','login','recommend'].includes(action)){
     const tmp=new URL('./hotel-data.tmp',import.meta.url);
     fs.writeFileSync(tmp,JSON.stringify(next,null,2));
     fs.renameSync(tmp,path);
